@@ -15,6 +15,9 @@ same position, muted. Your Spotify friends see it live, and Discord can show a
 Download `CDtracker.exe` from [Releases](../../releases) and run it. It isn't signed, so Windows may
 warn you: choose *More info → Run anyway*.
 
+The Windows version is new: it is tested automatically, but not yet with a real microphone and
+Spotify. If something fails, please open an issue.
+
 Or run it from source with Python 3.11 or newer:
 
 ```
