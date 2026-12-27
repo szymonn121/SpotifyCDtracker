@@ -260,9 +260,73 @@ class SystemTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(callable(AudioUtilities.GetMicrophone))
         self.assertTrue(hasattr(IAudioEndpointVolume, "SetMasterVolumeLevelScalar"))
         self.assertTrue(hasattr(comtypes, "CLSCTX_ALL"))
+        self.assertTrue(callable(AudioUtilities.GetAllDevices))
+        from pycaw.utils import AudioDevice
+        self.assertTrue(hasattr(AudioDevice, "EndpointVolume"))
+
+    async def test_list_sources(self):
+        import system
+        for name, label in await system.list_sources():
+            self.assertTrue(name and label)
+
+
+class RunTest(unittest.IsolatedAsyncioTestCase):
+    async def test_reports_shazam_trouble_and_recovery(self):
+        from pathlib import Path
+        lines, answers = [], [cdtracker.RateLimited("429"), {}, {}]
+
+        async def recognize(*args, **kwargs):
+            answer = answers.pop(0)
+            if not answers:
+                raise asyncio.CancelledError
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        class Mic:
+            def __init__(self, cfg):
+                pass
+
+            async def start(self):
+                pass
+
+            stop = start
+
+            async def sample(self):
+                cdtracker.Recognizer.blocked_until = 0.0
+                return b"\0\1" * 100, 0.0
+
+        async def mute(value):
+            return False
+
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.multiple(cdtracker, CONFIG_DIR=Path(d), TOKEN_FILE=Path(d), Mic=Mic,
+                                    TICK=0, set_spotify_mute=mute, log=lines.append), \
+                mock.patch.object(cdtracker.Shazam, "recognize", recognize), \
+                mock.patch.object(cdtracker.Recognizer, "sent", []):
+            with self.assertRaises(asyncio.CancelledError):
+                await cdtracker.cmd_run({**DEFAULTS, "client_id": "x", "interval": 0,
+                                         "sample_seconds": 0})
+        self.assertIn("Shazam is limiting requests, retrying in a minute", lines)
+        self.assertEqual(lines.count("Working again"), 1)
 
 
 class WindowTest(unittest.TestCase):
+    def test_source_dialog(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import app
+        from PySide6.QtWidgets import QApplication
+        qt = QApplication.instance() or QApplication([])
+        sources = [("mic1", "Microphone"), ("line", "Line in")]
+        d = app.SourceDialog(None, {"mic_source": "line", "mic_volume": 50}, sources)
+        self.assertEqual(d.values(), {"mic_source": "line", "mic_volume": 50})
+        d.source.setCurrentIndex(0)
+        d.volume.setValue(0)
+        self.assertEqual(d.values(), {"mic_source": common.DEFAULT_SOURCE, "mic_volume": None})
+        d = app.SourceDialog(None, {"mic_source": "gone", "mic_volume": None}, sources)
+        self.assertEqual(d.values()["mic_source"], "gone")
+        del qt
+
     def test_start_stop_and_errors(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         import app
@@ -288,6 +352,10 @@ class WindowTest(unittest.TestCase):
             w = app.Window()
             w.toggle()
             wait(lambda: w.status.text() == "Playing from CD:\nX - One")
+            w.read("Shazam is limiting requests, retrying in a minute")
+            self.assertIn("limiting", w.status.text())
+            w.read("Working again")
+            self.assertEqual(w.status.text(), "Playing from CD:\nX - One")
             w.toggle()
             wait(lambda: w.status.text() == "Off")
             self.assertEqual(cleaned, [True])

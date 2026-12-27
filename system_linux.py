@@ -40,6 +40,16 @@ async def set_spotify_mute(mute):
     return found
 
 
+async def list_sources():
+    """(id, label) of everything that can be listened to, microphones first."""
+    try:
+        sources = json.loads(await pactl("-f", "json", "list", "sources") or "[]")
+    except json.JSONDecodeError:
+        return []
+    sources.sort(key=lambda s: s["name"].endswith(".monitor"))
+    return [(s["name"], s.get("description") or s["name"]) for s in sources]
+
+
 class Mic(BaseMic):
     proc = task = None
 

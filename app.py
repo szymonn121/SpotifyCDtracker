@@ -9,11 +9,13 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import (QApplication, QHBoxLayout, QInputDialog, QLabel, QMessageBox,
-                               QPushButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
+                               QHBoxLayout, QInputDialog, QLabel, QMessageBox, QPushButton,
+                               QSpinBox, QVBoxLayout, QWidget)
 
 import cdtracker as core
 import common
+import system
 
 ICON = Path(__file__).resolve().parent / "assets" / "icon.png"
 SHOWN = ("Probably", "Spotify:", "Shazam", "Discord refused", "Not on Spotify", "Microphone",
@@ -57,10 +59,44 @@ class Worker(QThread):
             pass
 
 
+class SourceDialog(QDialog):
+    def __init__(self, parent, cfg, sources):
+        super().__init__(parent)
+        self.setWindowTitle("Listen from")
+        self.source = QComboBox()
+        self.source.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.source.setMinimumContentsLength(36)
+        self.source.addItem("System default", common.DEFAULT_SOURCE)
+        for name, label in sources:
+            self.source.addItem(label, name)
+        if self.source.findData(cfg["mic_source"]) < 0:
+            self.source.addItem(f"{cfg['mic_source']} (not connected)", cfg["mic_source"])
+        self.source.setCurrentIndex(self.source.findData(cfg["mic_source"]))
+        self.volume = QSpinBox()
+        self.volume.setRange(0, 100)
+        self.volume.setSingleStep(5)
+        self.volume.setSuffix(" %")
+        self.volume.setSpecialValueText("don't change")  # shown for 0
+        self.volume.setValue(cfg["mic_volume"] or 0)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
+                                   | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form = QFormLayout(self)
+        form.addRow("Source:", self.source)
+        form.addRow("Volume while listening:", self.volume)
+        form.addRow(buttons)
+
+    def values(self):
+        return {"mic_source": self.source.currentData(), "mic_volume": self.volume.value() or None}
+
+
 class Window(QWidget):
     def __init__(self):
         super().__init__()
         self.worker, self.after, self.quitting = None, None, False
+        self.normal = ("", "CD tracker")  # what to show again once a problem is over
         icon = QLabel()
         icon.setPixmap(QIcon(str(ICON)).pixmap(64, 64))
         self.status = QLabel()
@@ -68,6 +104,8 @@ class Window(QWidget):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.button = QPushButton()
         self.button.clicked.connect(self.toggle)
+        source = QPushButton("Source…")
+        source.clicked.connect(self.setup_source)
         spotify = QPushButton("Spotify…")
         spotify.clicked.connect(self.setup_spotify)
         discord = QPushButton("Discord…")
@@ -78,17 +116,22 @@ class Window(QWidget):
         top.addWidget(self.status, 1)
         buttons = QHBoxLayout()
         buttons.addWidget(self.button, 1)
+        buttons.addWidget(source)
         buttons.addWidget(spotify)
         buttons.addWidget(discord)
         layout = QVBoxLayout(self)
         layout.addLayout(top, 1)
         layout.addLayout(buttons)
-        self.resize(420, 150)
+        self.resize(480, 150)
         self.idle("Click “Spotify…” to connect your account.")
 
     def say(self, msg, title="CD tracker"):
         self.status.setText(msg)
         self.setWindowTitle(title)
+
+    def show_normal(self, *text):
+        self.normal = text
+        self.say(*text)
 
     def idle(self, msg):
         self.button.setEnabled(True)
@@ -100,7 +143,7 @@ class Window(QWidget):
         self.worker.line.connect(self.read)
         self.worker.finished.connect(self.finished)
         self.button.setText("Stop")
-        self.say(msg)
+        self.show_normal(msg)
         self.worker.start()
 
     def listen(self):
@@ -129,9 +172,11 @@ class Window(QWidget):
             return
         if msg.startswith("Playing: "):
             song = re.sub(r" \(\d+:\d\d\)$", "", msg[9:])
-            self.say(f"Playing from CD:\n{song}", song)
+            self.show_normal(f"Playing from CD:\n{song}", song)
         elif msg.startswith("Paused"):
-            self.say("Silence, waiting for music")
+            self.show_normal("Silence, waiting for music")
+        elif msg == "Working again":
+            self.say(*self.normal)
         elif msg.startswith(SHOWN):
             self.say(msg[:200])
 
@@ -146,6 +191,18 @@ class Window(QWidget):
             after()
         elif not worker.error and not worker.stopping:  # logged in
             self.listen()
+
+    def setup_source(self):
+        cfg = core.load_config()
+        dialog = SourceDialog(self, cfg, asyncio.run(system.list_sources()))
+        if not dialog.exec():
+            return
+        new = {**cfg, **dialog.values()}
+        if new == cfg:
+            return
+        core.save_private(core.CONFIG_FILE, new)
+        if self.worker:
+            self.stop(after=self.listen)
 
     def setup_spotify(self):
         cfg = core.load_config()

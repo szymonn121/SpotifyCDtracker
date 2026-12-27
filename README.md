@@ -51,6 +51,12 @@ Then start **CD tracker** from your menu. Don't move the folder afterwards, or r
 For friends to see what you play, turn on sharing your listening activity in the Spotify settings and
 turn off the private session.
 
+## Choose what to listen to (optional)
+
+Click **Source…** to pick the microphone or line input; by default it is the system's default one.
+*Volume while listening* sets its volume while the program runs and restores it afterwards. On Linux
+the list also has "Monitor of …" entries, which hear the computer itself, for a CD playing in its drive.
+
 ## Connect Discord (optional)
 
 1. Open the [Discord developer portal](https://discord.com/developers/applications) and click
@@ -77,10 +83,9 @@ status, turn that off in Discord under *Connections*.
 `cdtracker.py test` shows the microphone level and what is recognized, without touching Spotify
 (Linux: `./cdtracker test`, Windows from source: `.venv\Scripts\python cdtracker.py test`).
 
-- **CLIPPING:** the microphone is too loud. Lower its volume, or set `mic_volume` (percent) in the
-  settings; it is applied while the program runs and restored afterwards.
-- **not recognized:** move the microphone closer to the speakers and check that the right one is the
-  system default.
+- **CLIPPING:** the microphone is too loud. Lower the volume under **Source…**.
+- **not recognized:** move the microphone closer to the speakers and check that the right one is
+  selected under **Source…**.
 - **Spotify stayed muted after a crash:** play something and run `cdtracker.py unmute`, or use the
   system volume mixer.
 

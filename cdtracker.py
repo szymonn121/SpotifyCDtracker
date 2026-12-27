@@ -26,8 +26,9 @@ import aiohttp
 from aiohttp_retry import ExponentialRetry
 from shazamio import Shazam
 from shazamio.client import HTTPClient
+from shazamio.exceptions import RateLimited
 
-from common import RATE, log
+from common import DEFAULT_SOURCE, RATE, log
 from discord_status import Discord
 from system import CONFIG_DIR, Mic, lock_file, set_spotify_mute, start_spotify
 
@@ -39,7 +40,7 @@ SCOPES = "user-read-playback-state user-modify-playback-state"
 DEFAULTS = {
     "client_id": "",
     "discord_client_id": "",  # empty = no Discord status
-    "mic_source": "@DEFAULT_SOURCE@",
+    "mic_source": DEFAULT_SOURCE,
     "mic_volume": None,     # % to set while running; null = leave it alone
     "sample_seconds": 8,    # length of the sample sent for recognition
     "interval": 10,         # seconds between Shazam checks while out of sync
@@ -124,16 +125,18 @@ def parse_shazam(res, sample_start):
 
 
 class Recognizer:
+    sent, blocked_until = [], 0.0  # shared, so that restarting doesn't exceed the limit
+
     def __init__(self):
         # No retries: the default 20 attempts on a 429 only prolong the block.
         self.client = HTTPClient(ExponentialRetry(attempts=1))
         self.shazam = Shazam(http_client=self.client)
-        self.sent, self.blocked_until = [], 0.0
+        self.failed = False
 
     def ready(self):
         now, (count, window) = time.monotonic(), SHAZAM_LIMIT
-        self.sent = [t for t in self.sent if now - t < window]
-        return now >= self.blocked_until and len(self.sent) < count
+        self.sent[:] = [t for t in self.sent if now - t < window]
+        return now >= Recognizer.blocked_until and len(self.sent) < count
 
     async def __call__(self, pcm, sample_start):
         self.sent.append(time.monotonic())
@@ -141,9 +144,12 @@ class Recognizer:
             res = await asyncio.wait_for(
                 self.shazam.recognize(to_wav(pcm), max_skew=MAX_SKEW), 15)
         except Exception as e:  # unofficial API: network, limits, format changes
-            self.blocked_until = time.monotonic() + 60
-            log(f"Shazam did not respond ({type(e).__name__}), retrying in a minute")
+            Recognizer.blocked_until = time.monotonic() + 60
+            self.failed = True
+            log("Shazam is limiting requests, retrying in a minute" if isinstance(e, RateLimited)
+                else f"Shazam did not respond ({type(e).__name__}), retrying in a minute")
             return None
+        self.failed = False
         return parse_shazam(res, sample_start)
 
     async def close(self):
@@ -546,7 +552,7 @@ async def cmd_run(cfg):
         await mic.start()
         log("Listening. Ctrl+C to quit.")
         await asyncio.sleep(cfg["sample_seconds"])
-        next_check, warned = 0.0, False
+        next_check, warned, trouble = 0.0, False, False
         while True:
             pcm, start = await mic.sample()
             rms, clipped = levels(pcm)
@@ -564,7 +570,13 @@ async def cmd_run(cfg):
                 await sync.update(heard, rms)
                 if sync.playing:
                     await set_spotify_mute(True)
+                if rec.failed:
+                    trouble = True
+                elif trouble and check:
+                    trouble = False
+                    log("Working again")
             except (SpotifyError, aiohttp.ClientError, TimeoutError) as e:
+                trouble = True
                 log(f"Spotify: {e or type(e).__name__}")
             await discord.show(sync.now)
             if check:

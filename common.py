@@ -5,6 +5,7 @@ import threading
 import time
 
 RATE = 16000
+DEFAULT_SOURCE = "@DEFAULT_SOURCE@"  # PulseAudio's own name for it, used on Windows too
 log_sinks = []  # the window adds itself here
 
 
